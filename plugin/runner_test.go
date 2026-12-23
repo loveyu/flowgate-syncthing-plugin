@@ -93,3 +93,11 @@ func TestPluginRunnerStartAndCleanStop(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginRunnerRejectsConcurrentStarting(t *testing.T) {
+	r := &pluginRunner{starting: true}
+	err := r.Start(StartConfig{HomeDir: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "already in progress") {
+		t.Fatalf("expected already in progress error, got %v", err)
+	}
+}

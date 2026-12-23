@@ -47,6 +47,7 @@ type StartConfig struct {
 
 type pluginRunner struct {
 	mu           sync.Mutex
+	starting     bool
 	running      bool
 	stopping     bool
 	app          *syncthing.App
@@ -113,9 +114,23 @@ func (r *pluginRunner) Start(cfg StartConfig) error {
 		r.mu.Unlock()
 		return nil
 	}
+	if r.starting {
+		r.mu.Unlock()
+		return errors.New("syncthing start already in progress")
+	}
+	r.starting = true
 	r.stopping = false
 	r.lastError = ""
 	r.mu.Unlock()
+
+	clearStarting := true
+	defer func() {
+		if clearStarting {
+			r.mu.Lock()
+			r.starting = false
+			r.mu.Unlock()
+		}
+	}()
 
 	if strings.TrimSpace(cfg.HomeDir) == "" {
 		err := errors.New("homeDir is required")
@@ -148,7 +163,9 @@ func (r *pluginRunner) Start(cfg StartConfig) error {
 
 	doneCh := make(chan struct{})
 	r.mu.Lock()
+	r.starting = false
 	r.running = true
+	clearStarting = false
 	r.app = app
 	r.earlyCancel = earlyCancel
 	r.lockFile = lf
