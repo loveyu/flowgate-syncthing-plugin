@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/syncthing/syncthing/lib/dialer"
+	"golang.org/x/net/proxy"
 )
 
 func TestPluginRunnerStartAndCleanStop(t *testing.T) {
@@ -148,5 +152,89 @@ func TestApplyGoRuntimeTuning(t *testing.T) {
 	})
 	if mem != math.MaxInt64 {
 		t.Fatalf("expected MaxInt64 for GOMEMLIMIT=off, got %d", mem)
+	}
+}
+
+func TestRefreshProxyFromEnvAfterInitCache(t *testing.T) {
+	// 模拟 dlopen 时环境变量为空并已被 proxy.FromEnvironment() 缓存的场景
+	for _, k := range []string{"all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "ALL_PROXY_NO_FALLBACK"} {
+		_ = os.Unsetenv(k)
+	}
+	defer func() {
+		for _, k := range []string{"all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "ALL_PROXY_NO_FALLBACK"} {
+			_ = os.Unsetenv(k)
+		}
+		refreshProxyFromEnv()
+	}()
+	if usingProxy, _ := refreshProxyFromEnv(); usingProxy {
+		t.Fatalf("expected no proxy initially")
+	}
+	if proxy.FromEnvironment() != proxy.Direct {
+		t.Fatalf("expected Direct dialer when env is empty")
+	}
+
+	// 启动本地模拟 SOCKS5 监听，验证 dialer.DialContext 确实走代理而非直连
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	socksHit := make(chan []byte, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 3)
+		n, _ := io.ReadFull(conn, buf)
+		socksHit <- buf[:n]
+	}()
+
+	applyEnv(StartConfig{
+		HomeDir: t.TempDir(),
+		Env: map[string]string{
+			"all_proxy":             "socks5://" + ln.Addr().String(),
+			"ALL_PROXY":             "",
+			"NO_PROXY":              "127.0.0.1,localhost",
+			"ALL_PROXY_NO_FALLBACK": "1",
+		},
+	})
+
+	if proxy.FromEnvironment() == proxy.Direct {
+		t.Fatalf("expected proxy dialer after applyEnv, still got Direct")
+	}
+	if !syncthingDialerNoFallback {
+		t.Fatalf("expected dialer.noFallback=true after applyEnv")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = dialer.DialContext(ctx, "tcp", "10.11.11.8:22000")
+
+	select {
+	case greeting := <-socksHit:
+		if len(greeting) < 2 || greeting[0] != 0x05 {
+			t.Fatalf("expected SOCKS5 greeting (0x05 ...), got %x", greeting)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("dialer.DialContext did not connect to SOCKS5 proxy %s", ln.Addr().String())
+	}
+
+	// 清空代理后恢复直连
+	applyEnv(StartConfig{
+		HomeDir: t.TempDir(),
+		Env: map[string]string{
+			"all_proxy":             "",
+			"ALL_PROXY":             "",
+			"ALL_PROXY_NO_FALLBACK": "",
+		},
+	})
+	if proxy.FromEnvironment() != proxy.Direct {
+		t.Fatalf("expected Direct dialer after clearing proxy env")
+	}
+	if syncthingDialerNoFallback {
+		t.Fatalf("expected dialer.noFallback=false after clearing ALL_PROXY_NO_FALLBACK")
 	}
 }

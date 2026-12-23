@@ -40,7 +40,7 @@ go run build.go assets
 
 if [[ "$RUN_TESTS" -eq 1 ]]; then
   echo "=== Running host Go unit tests ==="
-  go test -v ./cmd/flowgate_plugin/...
+  go test -v -ldflags="-checklinkname=0" ./cmd/flowgate_plugin/...
 fi
 
 # 探测 Android NDK 路径

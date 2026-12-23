@@ -470,7 +470,8 @@ func applyEnv(cfg StartConfig) {
 	slogutil.SetDefaultLevel(slog.LevelInfo)
 	slogutil.SetLevelOverrides(os.Getenv("STTRACE"))
 	// GOOS=android c-shared 启动入口固定传空 envv，不会读取进程 environ 中的 GOGC/GOMEMLIMIT，
-	// 必须在 Go 层通过 runtime/debug 显式生效。
+	// 且 dlopen 阶段 dialer.init() 已将 x/net/proxy 的 allProxyEnv 缓存为空，必须在此显式刷新。
+	refreshProxyFromEnv()
 	gcPercent, memLimit := applyGoRuntimeTuning(cfg.Env)
 	slog.Info("Go runtime GC tuning applied", "gogc", gcPercent, "gomemlimitBytes", memLimit)
 }
