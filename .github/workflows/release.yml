@@ -1,0 +1,82 @@
+name: Release Syncthing Android Plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v2.2.0-r1"
+        required: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with submodule
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ github.event.inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: upstream/syncthing/go.mod
+          cache: true
+          cache-dependency-path: upstream/syncthing/go.sum
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Test and build plugin libraries
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          SYNCTHING_PLUGIN_ABIS: "arm64-v8a x86_64"
+        shell: bash
+        run: |
+          chmod +x build.sh
+          ./build.sh --test
+
+      - name: Package release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ steps.release.outputs.tag }}"
+          mkdir -p release-assets
+          for abi in arm64-v8a x86_64; do
+            cp "dist/${abi}/libsyncthing_plugin.so.gz" "release-assets/libsyncthing_plugin-${abi}-${tag}.so.gz"
+          done
+          (cd release-assets && sha256sum libsyncthing_plugin-*-"${tag}".so.gz > "syncthing-android-plugin-${tag}.sha256")
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          name: ${{ steps.release.outputs.tag }}
+          files: |
+            release-assets/libsyncthing_plugin-arm64-v8a-${{ steps.release.outputs.tag }}.so.gz
+            release-assets/libsyncthing_plugin-x86_64-${{ steps.release.outputs.tag }}.so.gz
+            release-assets/syncthing-android-plugin-${{ steps.release.outputs.tag }}.sha256
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

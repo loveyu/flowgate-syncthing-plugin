@@ -1,0 +1,4 @@
+[submodule "upstream/syncthing"]
+	path = upstream/syncthing
+	url = https://github.com/syncthing/syncthing.git
+	branch = main

@@ -1,0 +1,5 @@
+dist/
+release-assets/
+*.so
+*.so.gz
+*.h
