@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +101,52 @@ func TestPluginRunnerRejectsConcurrentStarting(t *testing.T) {
 	err := r.Start(StartConfig{HomeDir: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), "already in progress") {
 		t.Fatalf("expected already in progress error, got %v", err)
+	}
+}
+
+func TestApplyGoRuntimeTuning(t *testing.T) {
+	origGC := debug.SetGCPercent(100)
+	origMem := debug.SetMemoryLimit(-1)
+	defer func() {
+		debug.SetGCPercent(origGC)
+		debug.SetMemoryLimit(origMem)
+	}()
+
+	// 缺省与非法值回落到 50 / 48MiB
+	gc, mem := applyGoRuntimeTuning(map[string]string{
+		"GOGC":       "invalid",
+		"GOMEMLIMIT": "-10MiB",
+	})
+	if gc != defaultGoGCPercent || mem != defaultGoMemLimitBytes {
+		t.Fatalf("expected defaults (%d, %d), got (%d, %d)", defaultGoGCPercent, defaultGoMemLimitBytes, gc, mem)
+	}
+	if curMem := debug.SetMemoryLimit(-1); curMem != defaultGoMemLimitBytes {
+		t.Fatalf("expected runtime mem limit %d, got %d", defaultGoMemLimitBytes, curMem)
+	}
+	if curGC := debug.SetGCPercent(100); curGC != defaultGoGCPercent {
+		t.Fatalf("expected runtime GOGC %d, got %d", defaultGoGCPercent, curGC)
+	}
+
+	// 显式参数与 off 支持
+	gc, mem = applyGoRuntimeTuning(map[string]string{
+		"GOGC":       "off",
+		"GOMEMLIMIT": "64MiB",
+	})
+	if gc != -1 || mem != 64<<20 {
+		t.Fatalf("expected (-1, %d), got (%d, %d)", int64(64<<20), gc, mem)
+	}
+	if curMem := debug.SetMemoryLimit(-1); curMem != 64<<20 {
+		t.Fatalf("expected runtime mem limit 64MiB, got %d", curMem)
+	}
+	if curGC := debug.SetGCPercent(100); curGC != -1 {
+		t.Fatalf("expected runtime GOGC -1, got %d", curGC)
+	}
+
+	// GOMEMLIMIT=off
+	_, mem = applyGoRuntimeTuning(map[string]string{
+		"GOMEMLIMIT": "off",
+	})
+	if mem != math.MaxInt64 {
+		t.Fatalf("expected MaxInt64 for GOMEMLIMIT=off, got %d", mem)
 	}
 }

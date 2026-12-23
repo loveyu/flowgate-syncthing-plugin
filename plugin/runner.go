@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +33,8 @@ const (
 	defaultDBDeleteRetentionInterval = 10920 * time.Hour
 	maxLogFileBytes                  = 2 * 1024 * 1024
 	keepLogTailBytes                 = 1 * 1024 * 1024
+	defaultGoGCPercent               = 50
+	defaultGoMemLimitBytes           = int64(48 * 1024 * 1024)
 )
 
 // StartConfig 定义 Android 侧传入的启动参数（JSON 反序列化）。
@@ -464,6 +469,69 @@ func applyEnv(cfg StartConfig) {
 	slogutil.SetLineFormat(slogutil.DefaultLineFormat)
 	slogutil.SetDefaultLevel(slog.LevelInfo)
 	slogutil.SetLevelOverrides(os.Getenv("STTRACE"))
+	// GOOS=android c-shared 启动入口固定传空 envv，不会读取进程 environ 中的 GOGC/GOMEMLIMIT，
+	// 必须在 Go 层通过 runtime/debug 显式生效。
+	gcPercent, memLimit := applyGoRuntimeTuning(cfg.Env)
+	slog.Info("Go runtime GC tuning applied", "gogc", gcPercent, "gomemlimitBytes", memLimit)
+}
+
+func applyGoRuntimeTuning(env map[string]string) (int, int64) {
+	gcPercent := parseGoGCPercent(env["GOGC"])
+	memLimit := parseGoMemoryLimit(env["GOMEMLIMIT"])
+	debug.SetGCPercent(gcPercent)
+	debug.SetMemoryLimit(memLimit)
+	return gcPercent, memLimit
+}
+
+func parseGoGCPercent(raw string) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return defaultGoGCPercent
+	}
+	if strings.EqualFold(s, "off") {
+		return -1
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 0 {
+		return defaultGoGCPercent
+	}
+	return v
+}
+
+func parseGoMemoryLimit(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return defaultGoMemLimitBytes
+	}
+	if strings.EqualFold(s, "off") {
+		return math.MaxInt64
+	}
+	suffixes := []struct {
+		suffix string
+		unit   int64
+	}{
+		{"GiB", 1 << 30},
+		{"MiB", 1 << 20},
+		{"KiB", 1 << 10},
+		{"GB", 1_000_000_000},
+		{"MB", 1_000_000},
+		{"KB", 1_000},
+		{"B", 1},
+	}
+	unit := int64(1)
+	numPart := s
+	for _, item := range suffixes {
+		if strings.HasSuffix(s, item.suffix) {
+			unit = item.unit
+			numPart = strings.TrimSpace(strings.TrimSuffix(s, item.suffix))
+			break
+		}
+	}
+	n, err := strconv.ParseInt(numPart, 10, 64)
+	if err != nil || n <= 0 || n > math.MaxInt64/unit {
+		return defaultGoMemLimitBytes
+	}
+	return n * unit
 }
 
 func configureLocations(cfg StartConfig) error {
