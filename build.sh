@@ -64,7 +64,7 @@ LDFLAGS="$LDFLAGS -X github.com/syncthing/syncthing/lib/build.Version=${SYNCTHIN
 LDFLAGS="$LDFLAGS -X github.com/syncthing/syncthing/lib/build.Stamp=${BUILD_STAMP}"
 LDFLAGS="$LDFLAGS -X github.com/syncthing/syncthing/lib/build.User=flowgate"
 LDFLAGS="$LDFLAGS -X github.com/syncthing/syncthing/lib/build.Host=android-plugin"
-LDFLAGS="$LDFLAGS -X github.com/syncthing/syncthing/lib/build.Tags=noupgrade"
+LDFLAGS="$LDFLAGS -X github.com/syncthing/syncthing/lib/build.Tags=noupgrade,FlowGate"
 
 for abi in $ABIS; do
   case "$abi" in

@@ -51,19 +51,21 @@ type StartConfig struct {
 }
 
 type pluginRunner struct {
-	mu           sync.Mutex
-	starting     bool
-	running      bool
-	stopping     bool
-	app          *syncthing.App
-	earlyCancel  context.CancelFunc
-	lockFile     *flock.Flock
-	doneCh       chan struct{}
-	logStopCh    chan struct{}
-	logDoneCh    chan struct{}
-	deviceID     string
-	lastError    string
-	activeConfig StartConfig
+	mu               sync.Mutex
+	starting         bool
+	running          bool
+	stopping         bool
+	app              *syncthing.App
+	earlyCancel      context.CancelFunc
+	lockFile         *flock.Flock
+	doneCh           chan struct{}
+	logStopCh        chan struct{}
+	logDoneCh        chan struct{}
+	deviceID         string
+	lastError        string
+	activeConfig     StartConfig
+	appliedEnvKeys   map[string]struct{}
+	appliedTracePkgs map[string]struct{}
 }
 
 var globalRunner = &pluginRunner{}
@@ -143,7 +145,7 @@ func (r *pluginRunner) Start(cfg StartConfig) error {
 		return err
 	}
 
-	applyEnv(cfg)
+	r.applyEnv(cfg)
 	if err := configureLocations(cfg); err != nil {
 		r.setLastError(err)
 		return err
@@ -449,15 +451,23 @@ func patchConfigForPlugin(cfgWrapper config.Wrapper, startCfg StartConfig, isFir
 	return nil
 }
 
-func applyEnv(cfg StartConfig) {
-	_ = os.Setenv("STHOMEDIR", cfg.HomeDir)
-	_ = os.Setenv("STNOUPGRADE", "1")
-	_ = os.Setenv("STMONITORED", "1")
-	if strings.TrimSpace(cfg.UserHomeDir) != "" {
-		_ = os.Setenv("HOME", cfg.UserHomeDir)
+func (r *pluginRunner) applyEnv(cfg StartConfig) {
+	// 同进程重启时先清理上次写入但本次已移除的自定义环境变量，避免旧配置残留。
+	nextKeys := make(map[string]struct{}, len(cfg.Env))
+	for rawKey := range cfg.Env {
+		if k := strings.TrimSpace(rawKey); k != "" {
+			nextKeys[k] = struct{}{}
+		}
 	}
-	for k, v := range cfg.Env {
-		if strings.TrimSpace(k) == "" {
+	for oldKey := range r.appliedEnvKeys {
+		if _, ok := nextKeys[oldKey]; !ok {
+			_ = os.Unsetenv(oldKey)
+		}
+	}
+
+	for rawKey, v := range cfg.Env {
+		k := strings.TrimSpace(rawKey)
+		if k == "" {
 			continue
 		}
 		if v == "" {
@@ -466,14 +476,58 @@ func applyEnv(cfg StartConfig) {
 			_ = os.Setenv(k, v)
 		}
 	}
+	r.appliedEnvKeys = nextKeys
+
+	// 强制锁定宿主托管的关键环境变量，防止自定义 env 劫持监听地址、鉴权或主目录。
+	_ = os.Setenv("STHOMEDIR", cfg.HomeDir)
+	_ = os.Setenv("STNOUPGRADE", "1")
+	_ = os.Setenv("STMONITORED", "1")
+	_ = os.Unsetenv("STGUIADDRESS")
+	_ = os.Unsetenv("STGUIAPIKEY")
+	_ = os.Unsetenv("STGUIAUTH")
+	if strings.TrimSpace(cfg.UserHomeDir) != "" {
+		_ = os.Setenv("HOME", cfg.UserHomeDir)
+	}
+	if strings.TrimSpace(os.Getenv("TMPDIR")) == "" {
+		if sqliteTmp := strings.TrimSpace(os.Getenv("SQLITE_TMPDIR")); sqliteTmp != "" {
+			_ = os.Setenv("TMPDIR", sqliteTmp)
+		}
+	}
+
 	slogutil.SetLineFormat(slogutil.DefaultLineFormat)
 	slogutil.SetDefaultLevel(slog.LevelInfo)
+	// 重置上次 STTRACE 启用但本次已移除的包日志级别，避免同进程重启残留 DEBUG 输出。
+	nextTracePkgs := parseTracePackages(os.Getenv("STTRACE"))
+	for oldPkg := range r.appliedTracePkgs {
+		if _, ok := nextTracePkgs[oldPkg]; !ok {
+			slogutil.SetPackageLevel(oldPkg, slog.LevelInfo)
+		}
+	}
 	slogutil.SetLevelOverrides(os.Getenv("STTRACE"))
+	r.appliedTracePkgs = nextTracePkgs
+
 	// GOOS=android c-shared 启动入口固定传空 envv，不会读取进程 environ 中的 GOGC/GOMEMLIMIT，
 	// 且 dlopen 阶段 dialer.init() 已将 x/net/proxy 的 allProxyEnv 缓存为空，必须在此显式刷新。
 	refreshProxyFromEnv()
 	gcPercent, memLimit := applyGoRuntimeTuning(cfg.Env)
 	slog.Info("Go runtime GC tuning applied", "gogc", gcPercent, "gomemlimitBytes", memLimit)
+}
+
+func parseTracePackages(sttrace string) map[string]struct{} {
+	pkgs := make(map[string]struct{})
+	for _, raw := range strings.Split(sttrace, ",") {
+		pkg := strings.TrimSpace(raw)
+		if pkg == "" {
+			continue
+		}
+		if cutPkg, _, ok := strings.Cut(pkg, ":"); ok {
+			pkg = strings.TrimSpace(cutPkg)
+		}
+		if pkg != "" {
+			pkgs[pkg] = struct{}{}
+		}
+	}
+	return pkgs
 }
 
 func applyGoRuntimeTuning(env map[string]string) (int, int64) {

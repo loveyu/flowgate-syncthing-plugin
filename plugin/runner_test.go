@@ -19,6 +19,8 @@ import (
 )
 
 func TestPluginRunnerStartAndCleanStop(t *testing.T) {
+	t.Setenv("TMPDIR", os.Getenv("TMPDIR"))
+	t.Setenv("SQLITE_TMPDIR", os.Getenv("SQLITE_TMPDIR"))
 	tmpDir := t.TempDir()
 	homeDir := filepath.Join(tmpDir, "home")
 	userHome := filepath.Join(tmpDir, "sdcard")
@@ -192,7 +194,8 @@ func TestRefreshProxyFromEnvAfterInitCache(t *testing.T) {
 		socksHit <- buf[:n]
 	}()
 
-	applyEnv(StartConfig{
+	r := &pluginRunner{}
+	r.applyEnv(StartConfig{
 		HomeDir: t.TempDir(),
 		Env: map[string]string{
 			"all_proxy":             "socks5://" + ln.Addr().String(),
@@ -222,19 +225,52 @@ func TestRefreshProxyFromEnvAfterInitCache(t *testing.T) {
 		t.Fatalf("dialer.DialContext did not connect to SOCKS5 proxy %s", ln.Addr().String())
 	}
 
-	// 清空代理后恢复直连
-	applyEnv(StartConfig{
+	// 同进程移除旧 key 后，不仅代理恢复直连，已删除的自定义键与 ALL_PROXY_NO_FALLBACK 也必须清除
+	r.applyEnv(StartConfig{
 		HomeDir: t.TempDir(),
-		Env: map[string]string{
-			"all_proxy":             "",
-			"ALL_PROXY":             "",
-			"ALL_PROXY_NO_FALLBACK": "",
-		},
+		Env:     map[string]string{},
 	})
 	if proxy.FromEnvironment() != proxy.Direct {
 		t.Fatalf("expected Direct dialer after clearing proxy env")
 	}
 	if syncthingDialerNoFallback {
-		t.Fatalf("expected dialer.noFallback=false after clearing ALL_PROXY_NO_FALLBACK")
+		t.Fatalf("expected dialer.noFallback=false after removing ALL_PROXY_NO_FALLBACK")
+	}
+	if _, exists := os.LookupEnv("ALL_PROXY_NO_FALLBACK"); exists {
+		t.Fatalf("expected removed env key ALL_PROXY_NO_FALLBACK to be unset")
+	}
+}
+
+func TestApplyEnvProtectsHostManagedKeysAndTmpDir(t *testing.T) {
+	t.Setenv("TMPDIR", os.Getenv("TMPDIR"))
+	t.Setenv("SQLITE_TMPDIR", os.Getenv("SQLITE_TMPDIR"))
+	home := t.TempDir()
+	sqliteTmp := filepath.Join(home, "sqlite_tmp")
+	r := &pluginRunner{}
+	defer func() {
+		r.applyEnv(StartConfig{HomeDir: home, Env: map[string]string{}})
+	}()
+
+	r.applyEnv(StartConfig{
+		HomeDir: home,
+		Env: map[string]string{
+			"SQLITE_TMPDIR": sqliteTmp,
+			"STHOMEDIR":     "/evil/home",
+			"STGUIADDRESS":  "0.0.0.0:8384",
+			"STGUIAPIKEY":   "evil-key",
+			"STGUIAUTH":     "user:pass",
+		},
+	})
+
+	if got := os.Getenv("STHOMEDIR"); got != home {
+		t.Fatalf("expected STHOMEDIR=%q, got %q", home, got)
+	}
+	for _, forbidden := range []string{"STGUIADDRESS", "STGUIAPIKEY", "STGUIAUTH"} {
+		if v, ok := os.LookupEnv(forbidden); ok {
+			t.Fatalf("expected %s to be unset, got %q", forbidden, v)
+		}
+	}
+	if got := os.Getenv("TMPDIR"); got != sqliteTmp {
+		t.Fatalf("expected TMPDIR=%q, got %q", sqliteTmp, got)
 	}
 }
